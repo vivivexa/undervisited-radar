@@ -1,56 +1,70 @@
-# Undervisited Radar — calibrated breakout forecaster
+# Undervisited Radar — which quiet games are about to break out?
 
 [![make.fun bounty](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
 [![rank](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/vivivexa/undervisited-radar/rank.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
 [![reward](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/vivivexa/undervisited-radar/reward.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
 
-Given a snapshot of games that are still under-visited (fewer than 25,000
-visits), predict which ones will break out past 100,000 visits in the next 30
-days — and, just as importantly, how many names to put on the list. On a
-quiet week a short list scores best; on a week with no breakouts at all, only
-an empty list passes.
+Every snapshot lists games still under 25,000 visits. A few of them will
+cross 100,000 visits within 30 days; most will not. This entry scores each
+eligible game with a calibrated breakout probability, sorts by that score,
+and then decides — separately for every snapshot — how long the shortlist
+should be, including the option of submitting an empty list in a week when
+nothing looks likely to break out.
 
 ## How it works
 
-1. **Features (50 per game).** Robust trend estimates from the 14-day daily
-   series (Theil–Sen slope, OLS slope excluding the peak day, recent-window
-   slopes), decaying-growth projections over 7/10/21-day horizons divided by
-   the visits still needed to reach 100k, spike diagnostics that separate
-   one-day spikes from sustained step-ups (peak ratio, isolated-spike flag,
-   post-peak slope), launch diagnostics (active days, first-day level,
-   last/first ratio, fading-launch flag), staying-power proxies (favorites
-   share, session length), and the week's platform drift — the median
-   log-slope of established games — with drift interactions.
-2. **Calibrated probability model.** The average of gradient-boosted trees
-   and a small MLP, Platt-calibrated, fitted offline on the 12 labelled
-   public snapshots plus synthetic snapshots generated from the same
-   week-kind structure. Model parameters are embedded in `main.py` as data
-   constants; inference is pure Python.
-3. **List-length policy.** Candidates are ranked by probability, then the
-   list length L ∈ 0..10 is chosen to maximise expected points under the
-   DCG-style scoring rule. The expectation integrates over pick outcomes
-   (subset enumeration) and the total breakout count (Poisson-binomial over
-   the remaining candidates), with a week-kind posterior — quiet / normal /
-   viral / empty — inferred from platform drift and the known breakout-count
-   ranges per kind. Empty weeks therefore return an empty list; viral weeks
-   return ten names.
+**Features (50 per game).** From the 14-day daily-visits series the entry
+derives robust trend estimates (Theil–Sen slope, OLS slope with the peak day
+removed, slopes over the last 4/5/7 days), momentum (last-3-days average vs
+the four days before), a robust current level, and decayed-growth
+projections of the next 30 days at three decay horizons, each divided by the
+visits still needed to reach 100k. Spike shape matters: an isolated one-day
+spike is discounted, while a sustained step-up is not. Engagement signals
+(favorites share, average session length, a combined staying-power term),
+launch behaviour for very new games, and head-start visits round out the
+vector. One snapshot-level feature — the platform drift, the median log-slope
+of established games (≥25,000 visits) — captures whether the whole platform
+is having a hot or a cold week, and several interaction terms let the model
+use it.
+
+**Probability model.** A gradient-boosted tree ensemble and a small
+single-hidden-layer MLP (50 → 24 → 1) are averaged, then recalibrated with a
+Platt scaling. Both were fitted offline on public practice snapshots plus
+synthetic snapshots from a calibrated generative model; the fitted
+parameters ship as constants in `main.py`.
+
+**List-length policy.** Ranking well is only half the game: the score is a
+discounted gain normalized by list length, so padding the list with weak
+picks dilutes a good week and a non-empty list scores zero in an empty week.
+The entry therefore picks the length L ∈ 0..10 that maximizes expected
+points under the exact scoring rule. It enumerates every subset of the top-L
+picks, combines it with a Poisson-binomial distribution over the remaining
+candidates, and reweights the total-breakout distribution by a posterior
+over week kinds (viral / normal / quiet / nothing) inferred from the
+platform drift. Ties go to the shorter list.
 
 ## Validation
 
-- Leave-one-snapshot-out on the 12 public practice snapshots: **61/69
-  points** (mean AUC 0.931), vs 24/69 for the best simple baseline
-  (decaying-growth projection ranking).
-- Held-out synthetic snapshots (40): **194/230 points** vs 134/230 for the
-  projection baseline.
-- Final model on the public set: ex1 exact (`["g114"]`), practice 59/69,
-  empty weeks all return `[]`.
-- Runtime ≈ 0.1 s per case; output byte-identical across repeated runs.
+- Leave-one-snapshot-out on the 12 public practice snapshots (model refit
+  without the tested snapshot): **61/69 points**, mean AUC 0.931.
+- Held-out synthetic snapshots (40): **194/230 points**, against 134/230 for
+  the strongest simple projection baseline.
+- Final entry on the public practice set: **59/69 points**; the example case
+  returns exactly `["g114"]`.
+- Runtime ≈ 0.1 s per case; output is fully deterministic (repeated runs
+  are byte-identical).
 
-## Run it
+## Running it
 
-`main.py` is standard-library only. It reads every `*.in` snapshot from
-`MAKEFUN_INPUT_DIR` (default `/input`) and writes `<name>.out` containing
-`{"ranked": [...]}` to `MAKEFUN_OUTPUT_DIR` (default `/output`).
+```
+MAKEFUN_INPUT_DIR=/input MAKEFUN_OUTPUT_DIR=/output python3 main.py
+```
+
+Each `*.in` file in the input directory is a JSON snapshot
+(`{"games": [...]}`); for each one the entry writes `<stem>.out` containing
+`{"ranked": [...]}` with at most 10 eligible game ids. Python 3.13 standard
+library only — no network, no randomness, no clock reads. Missing or
+malformed fields are handled defensively instead of crashing the case.
 
 ## License
 
